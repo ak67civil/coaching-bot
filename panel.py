@@ -18,6 +18,7 @@ from telegram.ext import ContextTypes
 
 import core
 import student
+import support
 import texts
 from core import btn, esc, fill, kb
 
@@ -202,9 +203,11 @@ def back(tid, section="main", label="🔙 Back"):
 async def main_view(doc, master):
     tid, s = doc["_id"], doc["settings"]
     users = await core.count_users(tid)
+    is_support = doc["type"] == "support"
     text = (
         f"⚙️ <b>Control Panel</b>\n{DIV}\n"
         f"🤖 Bot: @{esc(doc['username'])}\n"
+        f"🧩 Type: {'💬 Support Bot' if is_support else '🎓 Coaching Bot'}\n"
         f"🏫 Coaching: {esc(s['coaching_name']) or '<i>Not set</i>'}\n"
         f"📶 Status: {status_line(doc)}\n"
         f"👥 Students: {users}\n{DIV}\n"
@@ -214,12 +217,22 @@ async def main_view(doc, master):
     rows = [
         [btn("🏫 Coaching Name", cb=p + "name"), btn("✏️ Welcome Text", cb=p + "welcome")],
         [btn("🖼️ Welcome Banner", cb=p + "banner"), btn("🎨 Banner Maker", cb=p + "ask:maker")],
-        [btn("📚 Courses", cb=p + "courses", style="primary"), btn("📖 Study Materials", cb=p + "mat", style="primary")],
-        [btn("📢 Official Channel", cb=p + "off", style="primary"), btn("🆘 Student Support", cb=p + "sup", style="primary")],
+    ]
+    if is_support:
+        rows.append([btn("🔘 Custom Buttons", cb=p + "btns", style="primary"),
+                     btn("💬 Support Group", cb=p + "group", style="primary")])
+    else:
+        rows.append([btn("📚 Courses", cb=p + "courses", style="primary"),
+                     btn("📖 Study Materials", cb=p + "mat", style="primary")])
+        rows.append([btn("📢 Official Channel", cb=p + "off", style="primary"),
+                     btn("🆘 Student Support", cb=p + "sup", style="primary")])
+    rows += [
         [btn("⏰ Daily Messages", cb=p + "daily"), btn("📣 Broadcast", cb=p + "ask:broadcast")],
         [btn("📊 Statistics", cb=p + "stats"), btn("👥 Admins", cb=p + "admins")],
         [btn("🤖 Bot Profile", cb=p + "profile"),
          btn(f"✨ Premium Emoji: {'ON' if s['premium_emoji'] else 'OFF'}", cb=p + "premium")],
+        [btn(f"🔒 Content Protection: {'ON' if s.get('protect_content', True) else 'OFF'}", cb=p + "protect",
+             style="success" if s.get("protect_content", True) else None)],
         [btn("⏸️ Pause Bot", cb=p + "live", style="danger") if doc["live"]
          else btn("✅ Go Live", cb=p + "live", style="success")],
     ]
@@ -247,7 +260,8 @@ def name_view(doc):
 def welcome_view(doc):
     tid, s = doc["_id"], doc["settings"]
     custom = bool(s["welcome_text"])
-    preview = fill(s["welcome_text"] or texts.DEFAULT_WELCOME,
+    default = texts.SUPPORT_WELCOME if doc["type"] == "support" else texts.DEFAULT_WELCOME
+    preview = fill(s["welcome_text"] or default,
                    name=esc(s["coaching_name"] or "Your Coaching"), first_name="Student")
     text = (
         f"✏️ <b>Welcome Message</b>\n{DIV}\n"
@@ -389,11 +403,75 @@ def daily_view(doc):
         if cfg["custom"]:
             custom_row.append(btn("♻️ Use Rotating", cb=f"p:{tid}:dreset:{slot}"))
         rows.append(custom_row)
+    channel = s.get("daily_channel", "")
+    lines.append(f"📢 <b>Channel:</b> {show_link(channel)}\n      A Join button appears below every daily message.")
+    channel_row = [btn("🔗 Daily Channel", cb=f"p:{tid}:ask:daily_channel")]
+    if channel:
+        channel_row.append(btn("🧹 Remove", cb=f"p:{tid}:clr:daily_channel"))
+    rows.append(channel_row)
     rows.append([btn("👁️ Preview Morning", cb=f"p:{tid}:dprev:morning"),
                  btn("👁️ Preview Evening", cb=f"p:{tid}:dprev:evening")])
     rows.append(back(tid))
     lines.append(f"{DIV}\nEach message is auto-deleted after 24 hours, when the next one is sent.")
     return "\n\n".join(lines), kb(rows)
+
+
+def buttons_view(doc):
+    tid, buttons = doc["_id"], doc["settings"]["buttons"]
+    text = (
+        f"🔘 <b>Custom Buttons</b>\n{DIV}\n"
+        + (f"Buttons: <b>{len(buttons)}</b>\n\nTap a button to add content, rename or delete it."
+           if buttons else "<i>No buttons yet.</i> Students only see the welcome message.")
+        + f"\n{DIV}\nButtons appear below the welcome message. Each one can hold text, photos, videos, PDFs or any file."
+    )
+    rows = [[btn(f"🔘 {b['name'][:40]} · {len(b['items'])} item(s)", cb=f"p:{tid}:bv:{b['id']}")] for b in buttons]
+    rows.append([btn("➕ Add Button", cb=f"p:{tid}:ask:btn_name", style="success")])
+    rows.append(back(tid))
+    return text, kb(rows)
+
+
+def button_view(doc, button_id):
+    tid = doc["_id"]
+    button = core.find_button(doc, button_id)
+    if not button:
+        return buttons_view(doc)
+    kinds = {}
+    for item in button["items"]:
+        kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
+    summary = ", ".join(f"{count} {kind}" for kind, count in kinds.items()) or "No content yet"
+    text = (
+        f"🔘 <b>{esc(button['name'])}</b>\n{DIV}\n"
+        f"📦 Items: <b>{len(button['items'])}</b> ({esc(summary)})\n{DIV}\n"
+        "Students receive all items in order when they tap this button."
+    )
+    p = f"p:{tid}:"
+    return text, kb([
+        [btn("➕ Add Content", cb=p + f"bitems:{button_id}", style="success"),
+         btn("👁️ Preview", cb=p + f"bprev:{button_id}")],
+        [btn("✏️ Rename", cb=p + f"bren:{button_id}"),
+         btn("🧹 Clear Content", cb=p + f"bclear:{button_id}")],
+        [btn("🗑️ Delete Button", cb=p + f"bdel:{button_id}", style="danger")],
+        back(tid, "btns", "🔙 All Buttons"),
+    ])
+
+
+def group_view(doc):
+    tid, group = doc["_id"], doc["settings"]["group_id"]
+    text = (
+        f"💬 <b>Support Group</b>\n{DIV}\n"
+        f"Status: {'✅ Connected (<code>' + str(group) + '</code>)' if group else '❌ Not connected'}\n{DIV}\n"
+        "<b>How to connect:</b>\n"
+        "1️⃣ Create a Telegram group and enable <b>Topics</b> (Group Settings → Topics).\n"
+        f"2️⃣ Add @{esc(doc['username'])} to the group and make it an <b>admin</b> with the <b>Manage Topics</b> permission.\n"
+        "3️⃣ Send /setgroup in that group.\n\n"
+        "Every student who starts the bot gets a personal topic with their details. "
+        "Reply inside the topic to answer them. Use the Ban button on the details card to block a student."
+    )
+    rows = []
+    if group:
+        rows.append([btn("🔌 Disconnect Group", cb=f"p:{tid}:clr:group_id", style="danger")])
+    rows.append(back(tid))
+    return text, kb(rows)
 
 
 async def stats_view(doc):
@@ -477,6 +555,10 @@ async def section(context, doc, name, master, page=0):
         return await admins_view(doc)
     if name == "profile":
         return await profile_view(context, doc)
+    if name == "btns":
+        return buttons_view(doc)
+    if name == "group":
+        return group_view(doc)
     return await main_view(doc, master)
 
 
@@ -486,9 +568,9 @@ RETURN_TO = {
     "courses": "courses", "courses_channel": "courses", "files": "mat",
     "test_channel": "mat", "study_channel": "mat", "official_channel": "off",
     "support_username": "sup", "morning_time": "daily", "evening_time": "daily",
-    "morning_custom": "daily", "evening_custom": "daily", "admin_add": "admins",
+    "morning_custom": "daily", "evening_custom": "daily", "daily_channel": "daily", "admin_add": "admins",
     "profile_name": "profile", "profile_desc": "profile", "profile_about": "profile",
-    "broadcast": "main",
+    "broadcast": "main", "btn_name": "btns",
 }
 
 
@@ -532,7 +614,7 @@ async def _dispatch(update, context, query, doc, tid, action, args, master, user
     s = doc["settings"]
 
     if action in ("main", "name", "welcome", "banner", "courses", "mat", "off", "sup",
-                  "daily", "stats", "admins", "profile"):
+                  "daily", "stats", "admins", "profile", "btns", "group"):
         await answer(query)
         await present(update, *await section(context, doc, action, master))
         return
@@ -566,13 +648,59 @@ async def _dispatch(update, context, query, doc, tid, action, args, master, user
     if action == "clr":
         field = args[0] if args else ""
         if field in ("welcome_text", "banner_file_id", "courses_channel", "test_channel",
-                     "study_channel", "official_channel", "support_username"):
+                     "study_channel", "official_channel", "support_username", "daily_channel"):
             await core.set_setting(tid, field, "")
+        elif field == "group_id":
+            await core.set_setting(tid, "group_id", 0)
         await answer(query, "Updated.")
         back_to = {"welcome_text": "welcome", "banner_file_id": "banner", "courses_channel": "courses",
                    "test_channel": "mat", "study_channel": "mat", "official_channel": "off",
-                   "support_username": "sup"}.get(field, "main")
+                   "support_username": "sup", "group_id": "group",
+                   "daily_channel": "daily"}.get(field, "main")
         await present(update, *await section(context, await core.get_bot(tid), back_to, master))
+        return
+
+    button_id = args[0] if args else ""
+
+    if action == "bv":
+        await answer(query)
+        await present(update, *button_view(doc, button_id))
+        return
+
+    if action in ("bitems", "bren"):
+        if not core.find_button(doc, button_id):
+            await answer(query, "This button no longer exists.", True)
+            return
+        await answer(query)
+        field = "btn_items" if action == "bitems" else "btn_rename"
+        context.user_data["await"] = {"k": field, "t": tid, "b": button_id}
+        label, style = ("✅ Done", "success") if action == "bitems" else ("❌ Cancel", "danger")
+        await present(update, texts.ASK[field], kb([[btn(label, cb=f"p:{tid}:bv:{button_id}", style=style)]]))
+        return
+
+    if action == "bclear":
+        await core.clear_button_items(tid, button_id)
+        await answer(query, "Content cleared.")
+        await present(update, *button_view(await core.get_bot(tid), button_id))
+        return
+
+    if action == "bdel":
+        await core.delete_button(tid, button_id)
+        await answer(query, "Button deleted.")
+        await present(update, *buttons_view(await core.get_bot(tid)))
+        return
+
+    if action == "bprev":
+        button = core.find_button(doc, button_id)
+        if not button or not button["items"]:
+            await answer(query, "This button has no content yet.", True)
+            return
+        if tid != context.bot_data["bot_id"]:
+            await answer(query, f"Open @{doc['username']} and tap the button there to preview its content.", True)
+            return
+        await answer(query, "📤 Sending preview…")
+        for item in button["items"]:
+            await core.safe_call(lambda i=item: support.send_item(context.bot, update.effective_chat.id, i, False))
         return
 
     if action == "clrcourses":
@@ -631,6 +759,17 @@ async def _dispatch(update, context, query, doc, tid, action, args, master, user
                                 "Telegram Premium account and emojis are configured in the main bot.", True)
         else:
             await answer(query, "Premium emoji disabled. Standard emojis will be used.")
+        await present(update, *await main_view(await core.get_bot(tid), master))
+        return
+
+    if action == "protect":
+        enabled = not s.get("protect_content", True)
+        await core.set_setting(tid, "protect_content", enabled)
+        if enabled:
+            await answer(query, "🔒 Content protection is ON. Students cannot forward, save or copy anything "
+                                "this bot sends, and screenshots are blocked on Android.", True)
+        else:
+            await answer(query, "🔓 Content protection is OFF. Students can now forward and save content.", True)
         await present(update, *await main_view(await core.get_bot(tid), master))
         return
 
@@ -721,7 +860,9 @@ async def on_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     pending = context.user_data.get("await")
     if not pending:
-        if not is_master(context):
+        if context.bot_data.get("type") == "support":
+            await support.user_message(update, context)
+        elif not is_master(context):
             await message.reply_text(texts.USE_MENU)
         return
     kind = pending["k"]
@@ -908,6 +1049,53 @@ async def in_broadcast(update, context, doc, field):
     )
 
 
+async def in_btn_name(update, context, doc, field):
+    if len(doc["settings"]["buttons"]) >= 30:
+        raise UserError("You can add up to 30 buttons.")
+    name = need_text(update.effective_message, 60)
+    button = await core.add_button(doc["_id"], name)
+    context.user_data["await"] = {"k": "btn_items", "t": doc["_id"], "b": button["id"]}
+    await update.effective_chat.send_message(
+        f"✅ Button <b>{esc(name)}</b> created.\n\n" + texts.ASK["btn_items"],
+        reply_markup=kb([[btn("✅ Done", cb=f"p:{doc['_id']}:bv:{button['id']}", style="success")]]),
+    )
+
+
+async def in_btn_rename(update, context, doc, field):
+    name = need_text(update.effective_message, 60)
+    button_id = context.user_data.get("await", {}).get("b", "")
+    await core.rename_button(doc["_id"], button_id, name)
+    context.user_data.pop("await", None)
+    text, markup = button_view(await core.get_bot(doc["_id"]), button_id)
+    await update.effective_chat.send_message("✅ Button renamed.\n\n" + text, reply_markup=markup)
+
+
+async def in_btn_items(update, context, doc, field):
+    message = update.effective_message
+    button_id = context.user_data.get("await", {}).get("b", "")
+    button = core.find_button(doc, button_id)
+    if not button:
+        context.user_data.pop("await", None)
+        raise UserError("This button no longer exists.")
+    if len(button["items"]) >= 20:
+        raise UserError("A button can hold up to 20 items. Tap Done.")
+    if message.text:
+        item = {"kind": "text", "text": message.text_html}
+    else:
+        media = extract_media(message)
+        if not media:
+            raise UserError("Please send text, a photo, video, audio or any file.")
+        file_id, kind, filename = media
+        usable = await to_target(context, doc, file_id, kind, filename, update.effective_chat.id)
+        item = {"kind": kind, "file_id": usable, "caption": message.caption_html if message.caption else ""}
+    await core.add_button_item(doc["_id"], button_id, item)
+    await message.reply_text(
+        f"✅ Added to <b>{esc(button['name'])}</b> · Total items: <b>{len(button['items']) + 1}</b>\n\n"
+        "Send more content or tap Done.",
+        reply_markup=kb([[btn("✅ Done", cb=f"p:{doc['_id']}:bv:{button_id}", style="success")]]),
+    )
+
+
 INPUTS = {
     "name": in_name,
     "welcome": in_welcome,
@@ -918,6 +1106,7 @@ INPUTS = {
     "test_channel": in_link,
     "study_channel": in_link,
     "official_channel": in_link,
+    "daily_channel": in_link,
     "support_username": in_support,
     "files": in_files,
     "morning_time": in_time,
@@ -929,6 +1118,9 @@ INPUTS = {
     "profile_desc": in_profile,
     "profile_about": in_profile,
     "broadcast": in_broadcast,
+    "btn_name": in_btn_name,
+    "btn_rename": in_btn_rename,
+    "btn_items": in_btn_items,
 }
 
 
@@ -948,25 +1140,27 @@ async def build_payload(context, doc, source, chat_id):
     return {"mode": "media", "kind": kind, "fid": usable, "caption": caption}
 
 
-async def send_payload(bot, chat_id, payload):
+async def send_payload(bot, chat_id, payload, protect=True):
     if payload["mode"] == "copy":
-        return await bot.copy_message(chat_id, payload["chat"], payload["mid"])
+        return await bot.copy_message(chat_id, payload["chat"], payload["mid"], protect_content=protect)
     if payload["mode"] == "text":
-        return await bot.send_message(chat_id, payload["text"])
+        return await bot.send_message(chat_id, payload["text"], protect_content=protect)
     senders = {
         "photo": bot.send_photo, "video": bot.send_video, "animation": bot.send_animation,
         "audio": bot.send_audio, "voice": bot.send_voice, "document": bot.send_document,
     }
-    return await senders[payload["kind"]](chat_id, payload["fid"], caption=payload["caption"])
+    return await senders[payload["kind"]](chat_id, payload["fid"], caption=payload["caption"],
+                                          protect_content=protect)
 
 
 async def run_broadcast(context, doc, payload, admin_chat):
     bot = target_bot(context, doc)
+    protect = student.protected(doc)
     users = [u["user_id"] async for u in core.iter_users(doc["_id"])]
     sent = failed = blocked = 0
     status = await context.bot.send_message(admin_chat, f"📣 Broadcasting to <b>{len(users)}</b> students…")
     for index, user_id in enumerate(users, 1):
-        result, _ = await core.safe_call(lambda uid=user_id: send_payload(bot, uid, payload))
+        result, _ = await core.safe_call(lambda uid=user_id: send_payload(bot, uid, payload, protect))
         if result == "ok":
             sent += 1
         elif result == "blocked":
@@ -1077,7 +1271,8 @@ async def bots_view(pick_broadcast=False):
     rows = []
     for b in bots:
         icon = "⛔" if not b["running"] else ("🟢" if b["live"] else "🟡")
-        label = f"{icon} {b['settings']['coaching_name'] or b.get('name') or b['username']} · @{b['username']}"
+        kind = "💬" if b["type"] == "support" else "🎓"
+        label = f"{icon}{kind} {b['settings']['coaching_name'] or b.get('name') or b['username']} · @{b['username']}"
         rows.append([btn(label[:60], cb=f"p:{b['_id']}:ask:broadcast" if pick_broadcast else f"p:{b['_id']}:main")])
     rows.append([btn("🔙 Home", cb="m:home")])
     return text, kb(rows)
@@ -1171,7 +1366,8 @@ async def input_clone(update, context):
         context.user_data.pop("await", None)
         await status.edit_text(f"ℹ️ @{esc(me.username)} is already deployed. Open <b>My Bots</b> to manage it.")
         return
-    await core.add_bot(me.id, token, me.username, me.first_name, update.effective_user.id)
+    kind = (context.user_data.get("await") or {}).get("type", "coaching")
+    await core.add_bot(me.id, token, me.username, me.first_name, update.effective_user.id, kind)
     try:
         await core.HOOKS["start"](me.id)
     except Exception as error:  # noqa: BLE001
@@ -1184,8 +1380,9 @@ async def input_clone(update, context):
         f"✅ <b>@{esc(me.username)} deployed successfully!</b>\n\n"
         "The bot is in <b>Setup Mode</b>. Next steps:\n"
         f"1️⃣ Open @{esc(me.username)} and tap <b>Start</b> once (required to upload banners and files from here).\n"
-        "2️⃣ Configure every section below.\n"
-        "3️⃣ Tap <b>Go Live</b> when you are ready.\n\n" + text,
+        + ("2️⃣ Open <b>💬 Support Group</b> below and connect your topic group.\n"
+           if kind == "support" else "2️⃣ Configure every section below.\n")
+        + "3️⃣ Tap <b>Go Live</b> when you are ready.\n\n" + text,
         reply_markup=markup,
     )
 
@@ -1209,7 +1406,7 @@ async def master_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = query.data.split(":")[1]
     pending = context.user_data.get("await") or {}
 
-    if action not in ("eskip", "edone", "clone"):
+    if action not in ("eskip", "edone"):
         context.user_data.pop("await", None)
 
     if action == "home":
@@ -1224,11 +1421,25 @@ async def master_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action == "stats":
         await answer(query)
         await present(update, *await overall_stats_view())
-    elif action == "clone":
+    elif action == "clone" and len(query.data.split(":")) < 3:
         await answer(query)
-        context.user_data["await"] = {"k": "clone"}
         await present(update, (
             f"➕ <b>Clone New Bot</b>\n{DIV}\n"
+            "Choose the type of bot:\n\n"
+            "🎓 <b>Coaching Bot</b>: courses, study materials, official channel and student support.\n\n"
+            "💬 <b>Support Bot</b>: live chat. Every student gets a personal topic in your group, "
+            "plus optional custom buttons with any content."
+        ), kb([
+            [btn("🎓 Coaching Bot", cb="m:clone:coaching", style="primary")],
+            [btn("💬 Support Bot", cb="m:clone:support", style="primary")],
+            [btn("❌ Cancel", cb="m:home", style="danger")],
+        ]))
+    elif action == "clone":
+        await answer(query)
+        kind = "support" if query.data.split(":")[2] == "support" else "coaching"
+        context.user_data["await"] = {"k": "clone", "type": kind}
+        await present(update, (
+            f"➕ <b>Clone New {'Support' if kind == 'support' else 'Coaching'} Bot</b>\n{DIV}\n"
             "1. Open @BotFather and create a new bot with /newbot\n"
             "2. Copy the bot token\n"
             "3. Send the token here\n\n"
